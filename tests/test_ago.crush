@@ -1,0 +1,131 @@
+import ago { ago_relative, ago_parse_timestamp }
+import crush_test { suite_new, suite_test, suite_covers, suite_run, assert_eq, assert_true }
+
+// now is fixed at 1700000000 (2023-11-14T22:13:20Z) for every case.
+fn rel(diff) {
+    return ago_relative(1700000000, 1700000000 - diff)
+}
+
+fn rel_future(diff) {
+    return ago_relative(1700000000, 1700000000 + diff)
+}
+
+fn main() {
+    let s = suite_new("ago.crush", "tests/test_ago.crush")
+    suite_covers(s, "ago_relative")
+    suite_covers(s, "ago_parse_timestamp")
+
+    suite_test(s, "relative: just now", || {
+        assert_eq(rel(0), "just now", "same second")
+        assert_eq(rel(4), "just now", "4s is just now")
+        assert_eq(rel_future(0), "just now", "future same second")
+        assert_eq(rel_future(4), "just now", "future 4s is just now")
+    })
+
+    suite_test(s, "relative: seconds", || {
+        assert_eq(rel(5), "5s ago", "5s boundary")
+        assert_eq(rel(45), "45s ago", "45s")
+        assert_eq(rel(59), "59s ago", "59s")
+        assert_eq(rel_future(5), "in 5s", "future 5s")
+        assert_eq(rel_future(45), "in 45s", "future 45s")
+    })
+
+    suite_test(s, "relative: minutes", || {
+        assert_eq(rel(60), "1m ago", "60s boundary")
+        assert_eq(rel(61), "1m ago", "61s floors to 1m")
+        assert_eq(rel(180), "3m ago", "3m")
+        assert_eq(rel(3599), "59m ago", "3599s")
+        assert_eq(rel_future(60), "in 1m", "future 60s")
+        assert_eq(rel_future(180), "in 3m", "future 3m")
+    })
+
+    suite_test(s, "relative: hours", || {
+        assert_eq(rel(3600), "1h ago", "3600s boundary")
+        assert_eq(rel(7200), "2h ago", "2h")
+        assert_eq(rel(86399), "23h ago", "86399s")
+        assert_eq(rel_future(3600), "in 1h", "future 3600s")
+        assert_eq(rel_future(7200), "in 2h", "future 2h")
+    })
+
+    suite_test(s, "relative: days", || {
+        assert_eq(rel(86400), "1d ago", "86400s boundary")
+        assert_eq(rel(432000), "5d ago", "5d")
+        assert_eq(rel(2591999), "29d ago", "2591999s")
+        assert_eq(rel_future(86400), "in 1d", "future 86400s")
+        assert_eq(rel_future(432000), "in 5d", "future 5d")
+    })
+
+    suite_test(s, "relative: months (30-day units)", || {
+        assert_eq(rel(2592000), "1mo ago", "30d boundary")
+        assert_eq(rel(7776000), "3mo ago", "90d is 3mo")
+        assert_eq(rel(31535999), "12mo ago", "31535999s")
+        assert_eq(rel_future(2592000), "in 1mo", "future 30d")
+        assert_eq(rel_future(7776000), "in 3mo", "future 90d")
+    })
+
+    suite_test(s, "relative: years (365-day units)", || {
+        assert_eq(rel(31536000), "1y ago", "365d boundary")
+        assert_eq(rel(63072000), "2y ago", "2y")
+        assert_eq(rel(315360000), "10y ago", "10y")
+        assert_eq(rel_future(31536000), "in 1y", "future 365d")
+        assert_eq(rel_future(63072000), "in 2y", "future 2y")
+    })
+
+    suite_test(s, "parse: epoch integers", || {
+        let a = ago_parse_timestamp("1796493600")
+        assert_true(a.ok, "epoch ok")
+        assert_eq(a.value, 1796493600, "epoch value")
+        let b = ago_parse_timestamp("0")
+        assert_true(b.ok, "zero ok")
+        assert_eq(b.value, 0, "zero value")
+        let c = ago_parse_timestamp("-1")
+        assert_true(c.ok, "negative epoch ok")
+        assert_eq(c.value, -1, "negative epoch value")
+    })
+
+    suite_test(s, "parse: RFC 3339 Z", || {
+        let a = ago_parse_timestamp("2026-12-05T18:00:00Z")
+        assert_true(a.ok, "Z ok")
+        assert_eq(a.value, 1796493600, "Z value")
+        let b = ago_parse_timestamp("2023-11-14T22:13:20Z")
+        assert_true(b.ok, "round epoch ok")
+        assert_eq(b.value, 1700000000, "round epoch value")
+    })
+
+    suite_test(s, "parse: RFC 3339 offsets and fractions", || {
+        let a = ago_parse_timestamp("2026-12-05T20:00:00+02:00")
+        assert_true(a.ok, "plus offset ok")
+        assert_eq(a.value, 1796493600, "plus offset value")
+        let b = ago_parse_timestamp("2026-12-05T13:00:00-05:00")
+        assert_true(b.ok, "minus offset ok")
+        assert_eq(b.value, 1796493600, "minus offset value")
+        let c = ago_parse_timestamp("2026-12-05T18:00:00.500Z")
+        assert_true(c.ok, "fraction ok")
+        assert_eq(c.value, 1796493600, "fraction truncates")
+    })
+
+    suite_test(s, "parse: leap day and pre-1970", || {
+        let a = ago_parse_timestamp("2000-02-29T12:00:00Z")
+        assert_true(a.ok, "leap day ok")
+        assert_eq(a.value, 951825600, "leap day value")
+        let b = ago_parse_timestamp("1960-01-01T00:00:00Z")
+        assert_true(b.ok, "pre-1970 ok")
+        assert_eq(b.value, -315619200, "pre-1970 value")
+        let c = ago_parse_timestamp("1969-12-31T23:59:59Z")
+        assert_true(c.ok, "one second before epoch ok")
+        assert_eq(c.value, -1, "one second before epoch value")
+    })
+
+    suite_test(s, "parse: invalid input is an error", || {
+        assert_true(ago_parse_timestamp("hello").ok == false, "word is not a timestamp")
+        assert_true(ago_parse_timestamp("").ok == false, "empty is not a timestamp")
+        assert_true(ago_parse_timestamp("2026-12-05").ok == false, "bare date rejected")
+        assert_true(ago_parse_timestamp("2026-13-01T00:00:00Z").ok == false, "month 13 rejected")
+        assert_true(ago_parse_timestamp("2026-02-30T00:00:00Z").ok == false, "Feb 30 rejected")
+        assert_true(ago_parse_timestamp("2023-02-29T00:00:00Z").ok == false, "Feb 29 in a non-leap year rejected")
+        assert_true(ago_parse_timestamp("2026-12-05T25:00:00Z").ok == false, "hour 25 rejected")
+        assert_true(ago_parse_timestamp("2026-12-05T18:00:00").ok == false, "missing zone rejected")
+    })
+
+    suite_run(s, "ago", "")
+}
