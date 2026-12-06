@@ -1,7 +1,7 @@
 [capsule]
 name        = "ago"
 version     = "0.1.0"
-description = "Print a timestamp as a human relative time (epoch seconds or RFC 3339 in, \"3h ago\" out). Zero dependencies; the clock is the stdlib time.now."
+description = "Print a timestamp as a human relative time (epoch seconds or RFC 3339 in, \"3h ago\" out); durations normalize (90m -> 1h30m); --since <iso> is an older-than filter. RFC 3339 parsing via kaal; the clock is the stdlib time.now."
 entry       = "src/ago.crush"
 language    = "crush"
 category    = "cli"
@@ -9,3 +9,8 @@ category    = "cli"
 [capabilities]
 required = ["time.now"]
 optional = []
+
+[[dependencies]]
+name = "kaal"
+git  = "https://github.com/nixpt/kaal-crush"
+tag  = "v0.1.1"

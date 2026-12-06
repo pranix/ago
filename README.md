@@ -1,22 +1,34 @@
 # ago
 
-Print a timestamp as a human relative time. A small Crush CLI.
+Print a timestamp as a human relative time, or a duration in
+normalized form. A small Crush CLI.
 
 ```sh
-ago 1796493600                # 5d ago
 ago 2026-12-05T18:00:00Z      # 5d ago
-ago 4102444800                # in 73y
-ago --help                    # usage
+ago 90m                       # 1h30m
+ago --since 2026-12-01T00:00:00Z 2026-11-15T00:00:00Z   # 21d ago, exit 0
 ```
 
 ## Input
 
-One argument, either:
+A timestamp, a duration, or the `--since` filter:
 
-- a **Unix epoch** in seconds (optional leading `-` for pre-1970), or
-- an **RFC 3339** string: `YYYY-MM-DDTHH:MM:SS` with `Z` or a
-  `+hh:mm`/`-hh:mm` offset, and an optional fractional part (truncated).
-  A bare date (`2026-12-05`) is rejected — a zone is required.
+- a **timestamp**: a Unix epoch in seconds (optional leading `-` for
+  pre-1970), or an **RFC 3339** string: `YYYY-MM-DDTHH:MM:SS` with `Z`
+  or a `+hh:mm`/`-hh:mm` offset, and an optional fractional part
+  (truncated). A bare date (`2026-12-05`) is rejected — a zone is
+  required. Lowercase `t`/`z` are accepted (RFC 3339 permits them).
+- a **duration**: one or more `<integer><unit>` groups, units `s/m/h/d`:
+  `90m`, `1h30m`, `3661s`, `2d`, `1d2h3m4s`. It prints normalized,
+  largest units first (`90m` → `1h30m`, `3661s` → `1h1m1s`, `0s` →
+  `0s`). A bare number (`90`) is an epoch timestamp, not a duration —
+  a unit suffix is required. Durations are non-negative and cap at
+  days: no month/year units (calendar-ambiguous).
+- `--since <iso> <timestamp>`: prints the relative time, and the exit
+  code is the predicate — **0 iff the timestamp is strictly older
+  than `<iso>`, 1 iff it is equal or newer**. That is the "older than"
+  filter for vstar status/orient/away. `<iso>` accepts any timestamp
+  form (epoch or RFC 3339). A duration cannot be the filtered value.
 
 Invalid input prints `ago: error: ...` and exits 1.
 
@@ -47,12 +59,18 @@ exit is what marks a failure.
 
 ## Design
 
-Zero dependencies, by choice. The clock is the stdlib `time.now()`
-(epoch seconds), and RFC 3339 parsing is hand-rolled (Howard Hinnant's
-`days_from_civil`, the same arithmetic the errand `dejavue` task uses)
-instead of depending on kaal — the parse is ~90 lines, fully covered
-by unit tests against Python-verified epochs, and it keeps the tool to
-one grant.
+RFC 3339 parsing comes from **kaal** (nixpt/kaal-crush v0.1.1, zero
+caps): `ts_parse_rfc3339` returns epoch milliseconds, converted to
+whole seconds with floor division so a fractional part truncates
+exactly as v1's hand-rolled parser did — including pre-1970, where
+-500ms is -1s, not 0s. v1's hand-rolled parser (Howard Hinnant's
+`days_from_civil`, ~90 lines) is deleted; every v1 parse vector still
+passes against kaal, including the Python-verified epochs. Two
+documented differences from v1: kaal accepts lowercase `t`/`z`
+(RFC 3339 permits them; v1 rejected them), and a bad timestamp now
+reports one generic message instead of v1's per-field reasons
+("month out of range", etc.) — kaal's outcome carries no reason.
+The clock is the stdlib `time.now()` (epoch seconds).
 
 ## Limits
 
@@ -60,6 +78,8 @@ one grant.
 - Fractional seconds truncate; sub-second precision is not modelled.
 - No time-zone database — only the offset carried in the string.
 - Leap seconds are rejected (sec must be 0–59).
+- Durations cap at days and are non-negative; no `--in <unit>` form
+  (print the total in a requested unit) yet.
 
 ## Tests
 
@@ -68,7 +88,8 @@ one grant.
 ```
 
 Four stages: capability audit, crush-test suite (buckets + boundaries
-+ parse vectors), CLI tests, `crush-pkg check`.
++ parse vectors + duration cases + the --since predicate), CLI tests
+(including durations and --since exit codes), `crush-pkg check`.
 
 ## Publish
 

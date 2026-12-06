@@ -1,8 +1,12 @@
-// ago.crush — print a timestamp as a human relative time.
+// ago.crush — print a timestamp as a human relative time, or a
+// duration in normalized form.
 //
 // Usage:
-//   ago <timestamp>               e.g. ago 1796493600, ago 2026-12-05T18:00:00Z
-//   ago --help                    this message
+//   ago <timestamp>                    e.g. ago 1796493600, ago 2026-12-05T18:00:00Z
+//   ago <duration>                     e.g. ago 90m -> 1h30m
+//   ago --since <iso> <timestamp>      print the relative time; exit 0
+//                                      iff the timestamp is older than <iso>
+//   ago --help                         this message
 //
 // The timestamp is a Unix epoch in seconds (optional leading -) or an
 // RFC 3339 string (date + time + Z or a +hh:mm/-hh:mm offset; fractional
@@ -16,14 +20,31 @@
 //   otherwise   "2y ago" / "in 2y"     (year = 365 days, approximate)
 // Future timestamps print "in ..." with the same buckets.
 //
+// A duration is one or more <integer><unit> groups, units s/m/h/d:
+//   90m -> 1h30m, 3661s -> 1h1m1s, 1d2h3m4s -> 1d2h3m4s, 0s -> 0s.
+// A bare number (90) is an epoch timestamp, not a duration — a unit
+// suffix is required. Durations are non-negative and cap at days:
+// there are no month/year units (calendar-ambiguous).
+//
+// --since is a filter predicate for "older than" checks (vstar status
+// / orient / away): it always prints the relative time, and the exit
+// code is the predicate — 0 iff the timestamp is strictly older than
+// <iso>, 1 iff it is equal or newer. <iso> accepts any timestamp form
+// (epoch or RFC 3339), same as the timestamp argument.
+//
 // Capabilities needed (see `crush-run caps`):
 //   --time: time.now
 //   io.print is ambient. No network, no files, no other grants.
 // Note: errors print to stdout (0.13.0 has no stderr print); the
 // non-zero exit is what marks a failure.
 //
-// Zero dependencies by design: the clock is the stdlib `time.now()`,
-// and RFC 3339 parsing is hand-rolled (days_from_civil) — no kaal.
+// Dependencies: kaal (nixpt/kaal-crush v0.1.1, zero caps) for RFC 3339
+// parsing — ts_parse_rfc3339 returns epoch milliseconds, converted to
+// whole seconds with floor division so a fractional part truncates
+// exactly as v1's hand-rolled parser did (including pre-1970: -500ms
+// is -1s, not 0s). The clock is the stdlib `time.now()`.
+
+import kaal { ts_parse_rfc3339 }
 
 fn ok_res(val) {
     return {"ok": true, "value": val, "error": ""}
@@ -37,160 +58,30 @@ fn is_digit(c) {
     return c >= "0" && c <= "9"
 }
 
-fn is_leap(y) {
-    if y % 4 != 0 {
-        return false
+// Epoch milliseconds to whole seconds, floor division: a fractional
+// part truncates toward negative infinity, so -500ms is -1s. Crush
+// integer division truncates toward zero, so negatives with a nonzero
+// remainder need the extra -1.
+fn ms_to_seconds_floor(ms) {
+    let s = ms / 1000
+    if ms < 0 && ms % 1000 != 0 {
+        s = s - 1
     }
-    if y % 100 != 0 {
-        return true
-    }
-    if y % 400 == 0 {
-        return true
-    }
-    return false
+    return s
 }
 
-fn days_in_month(y, m) {
-    if m == 2 {
-        if is_leap(y) {
-            return 29
-        }
-        return 28
-    }
-    if m == 4 || m == 6 || m == 9 || m == 11 {
-        return 30
-    }
-    return 31
-}
-
-// Howard Hinnant's days_from_civil: days since 1970-01-01. Crush
-// integer division truncates toward zero, which is what the era
-// adjustment needs (the y_adj - 399 form for negative years).
-fn days_from_civil(y, m, d) {
-    let y_adj = y
-    if m <= 2 {
-        y_adj = y - 1
-    }
-    let era = 0
-    if y_adj >= 0 {
-        era = y_adj / 400
-    } else {
-        era = (y_adj - 399) / 400
-    }
-    let yoe = y_adj - era * 400
-    let mp = m
-    if m > 2 {
-        mp = m - 3
-    } else {
-        mp = m + 9
-    }
-    let doy = (153 * mp + 2) / 5 + d - 1
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    return era * 146097 + doe - 719468
-}
-
-// Parse a run of digits; {ok, value, error}.
-fn parse_int_part(s) {
-    if len(s) == 0 {
-        return err_res("empty number")
-    }
-    let i = 0
-    while i < len(s) {
-        if is_digit(str.char_at(s, i)) == false {
-            return err_res("not a number: " + s)
-        }
-        i = i + 1
-    }
-    return ok_res(conv.to_int(s))
-}
-
-// Parse an RFC 3339 timestamp to epoch seconds; {ok, value, error}.
-// Accepts YYYY-MM-DDTHH:MM:SS with Z or a +hh:mm/-hh:mm offset and an
-// optional fractional part (truncated). Rejects bare dates.
+// Parse an RFC 3339 timestamp to epoch seconds via kaal;
+// {ok, value, error}. kaal accepts lowercase t/z (RFC 3339 permits
+// them) and rejects bare dates, out-of-range fields, leap seconds,
+// and malformed zones, same as v1's hand-rolled parser did. The one
+// loss vs v1: kaal reports no per-field reason, so every failure is
+// the single generic message below.
 fn ago_parse_rfc3339(arg) {
-    if len(arg) < 20 {
+    let r = ts_parse_rfc3339(arg)
+    if r.ok == false {
         return err_res("invalid RFC 3339 timestamp: " + arg)
     }
-    if str.char_at(arg, 4) != "-" || str.char_at(arg, 7) != "-" || str.char_at(arg, 10) != "T" || str.char_at(arg, 13) != ":" || str.char_at(arg, 16) != ":" {
-        return err_res("invalid RFC 3339 timestamp: " + arg)
-    }
-    let year = parse_int_part(str.substring(arg, 0, 4))
-    if year.ok == false {
-        return year
-    }
-    let month = parse_int_part(str.substring(arg, 5, 7))
-    if month.ok == false {
-        return month
-    }
-    let day = parse_int_part(str.substring(arg, 8, 10))
-    if day.ok == false {
-        return day
-    }
-    let hour = parse_int_part(str.substring(arg, 11, 13))
-    if hour.ok == false {
-        return hour
-    }
-    let minute = parse_int_part(str.substring(arg, 14, 16))
-    if minute.ok == false {
-        return minute
-    }
-    let second = parse_int_part(str.substring(arg, 17, 19))
-    if second.ok == false {
-        return second
-    }
-    if month.value < 1 || month.value > 12 {
-        return err_res("month out of range: " + arg)
-    }
-    if day.value < 1 || day.value > days_in_month(year.value, month.value) {
-        return err_res("day out of range: " + arg)
-    }
-    if hour.value < 0 || hour.value > 23 {
-        return err_res("hour out of range: " + arg)
-    }
-    if minute.value < 0 || minute.value > 59 {
-        return err_res("minute out of range: " + arg)
-    }
-    if second.value < 0 || second.value > 59 {
-        return err_res("second out of range: " + arg)
-    }
-    // The rest is an optional fractional part, then Z or an offset.
-    let rest = str.substring(arg, 19, len(arg))
-    let offset_seconds = 0
-    if str.starts_with(rest, ".") {
-        let i = 1
-        while i < len(rest) && is_digit(str.char_at(rest, i)) {
-            i = i + 1
-        }
-        if i == 1 {
-            return err_res("invalid fractional seconds: " + arg)
-        }
-        rest = str.substring(rest, i, len(rest))
-    }
-    if rest == "Z" {
-        offset_seconds = 0
-    } else {
-        if len(rest) != 6 || (str.starts_with(rest, "+") == false && str.starts_with(rest, "-") == false) || str.char_at(rest, 3) != ":" {
-            return err_res("invalid time zone: " + arg)
-        }
-        let off_h = parse_int_part(str.substring(rest, 1, 3))
-        if off_h.ok == false {
-            return off_h
-        }
-        let off_m = parse_int_part(str.substring(rest, 4, 6))
-        if off_m.ok == false {
-            return off_m
-        }
-        if off_h.value < 0 || off_h.value > 23 || off_m.value < 0 || off_m.value > 59 {
-            return err_res("time zone out of range: " + arg)
-        }
-        offset_seconds = off_h.value * 3600 + off_m.value * 60
-        if str.starts_with(rest, "-") {
-            offset_seconds = 0 - offset_seconds
-        }
-    }
-    let days = days_from_civil(year.value, month.value, day.value)
-    let epoch = days * 86400 + hour.value * 3600 + minute.value * 60 + second.value - offset_seconds
-    return ok_res(epoch)
+    return ok_res(ms_to_seconds_floor(r.value))
 }
 
 // Parse a CLI timestamp argument to epoch seconds; {ok, value, error}.
@@ -212,6 +103,83 @@ pub fn ago_parse_timestamp(arg) {
         i = i + 1
     }
     return ok_res(conv.to_int(arg))
+}
+
+// Parse a duration string to total seconds; {ok, value, error}.
+// Grammar: one or more <integer><unit> groups, units s/m/h/d.
+// "90m" -> 5400, "1h30m" -> 5400, "3661s" -> 3661, "2d" -> 172800,
+// "90m" -> 5400, "1h30m" -> 5400, "3661s" -> 3661, "2d" -> 172800,
+// "1d2h3m4s" -> 93784.
+// A bare number is NOT a duration (it is an epoch timestamp);
+// unknown units, missing units, and empty input are errors.
+pub fn ago_parse_duration(arg) {
+    if len(arg) == 0 {
+        return err_res("empty duration")
+    }
+    let total = 0
+    let i = 0
+    while i < len(arg) {
+        let j = i
+        while j < len(arg) && is_digit(str.char_at(arg, j)) {
+            j = j + 1
+        }
+        if j == i {
+            return err_res("invalid duration: " + arg)
+        }
+        let num = conv.to_int(str.substring(arg, i, j))
+        if j >= len(arg) {
+            return err_res("invalid duration (missing unit): " + arg)
+        }
+        let unit = str.char_at(arg, j)
+        if unit == "s" {
+            total = total + num
+        } else if unit == "m" {
+            total = total + num * 60
+        } else if unit == "h" {
+            total = total + num * 3600
+        } else if unit == "d" {
+            total = total + num * 86400
+        } else {
+            return err_res("invalid duration unit: " + unit)
+        }
+        i = j + 1
+    }
+    return ok_res(total)
+}
+
+// Normalize a duration in seconds to largest-units-first form:
+// 5400 -> "1h30m", 3661 -> "1h1m1s", 90061 -> "1d1h1m1s", 0 -> "0s".
+// Zero units are omitted (except the total-zero case). Units cap at
+// days — no months/years.
+pub fn ago_format_duration(total) {
+    if total == 0 {
+        return "0s"
+    }
+    let out = ""
+    let d = total / 86400
+    if d > 0 {
+        out = out + conv.to_str(d) + "d"
+    }
+    let rem = total % 86400
+    let h = rem / 3600
+    if h > 0 {
+        out = out + conv.to_str(h) + "h"
+    }
+    rem = rem % 3600
+    let m = rem / 60
+    if m > 0 {
+        out = out + conv.to_str(m) + "m"
+    }
+    let s = rem % 60
+    if s > 0 {
+        out = out + conv.to_str(s) + "s"
+    }
+    return out
+}
+
+// The --since predicate: strictly older than the reference.
+pub fn ago_older_than(then_epoch, since_epoch) {
+    return then_epoch < since_epoch
 }
 
 fn format_rel(amount, unit, future) {
@@ -251,9 +219,12 @@ pub fn ago_relative(now_epoch, then_epoch) {
 }
 
 fn print_usage() {
-    io.print("usage: ago <timestamp>")
+    io.print("usage: ago <timestamp> | ago <duration> | ago --since <iso> <timestamp>")
     io.print("  ago 1796493600              epoch seconds")
     io.print("  ago 2026-12-05T18:00:00Z    RFC 3339")
+    io.print("  ago 90m                     duration -> 1h30m")
+    io.print("  ago --since 2026-12-01T00:00:00Z 2026-11-15T00:00:00Z")
+    io.print("                              prints the relative time; exit 0 iff older than <iso>")
     io.print("  ago --help                  this message")
     return 0
 }
@@ -269,10 +240,42 @@ fn main() {
         print_usage()
         sys.exit(0)
     }
+    if args[0] == "--since" {
+        if len(args) != 3 {
+            io.print("ago: error: --since needs <iso> and <timestamp>")
+            print_usage()
+            sys.exit(1)
+        }
+        let since = ago_parse_timestamp(args[1])
+        if since.ok == false {
+            io.print("ago: error: " + since.error)
+            sys.exit(1)
+        }
+        let dur = ago_parse_duration(args[2])
+        if dur.ok {
+            io.print("ago: error: --since needs a timestamp, not a duration")
+            sys.exit(1)
+        }
+        let res = ago_parse_timestamp(args[2])
+        if res.ok == false {
+            io.print("ago: error: " + res.error)
+            sys.exit(1)
+        }
+        io.print(ago_relative(time.now(), res.value))
+        if ago_older_than(res.value, since.value) {
+            sys.exit(0)
+        }
+        sys.exit(1)
+    }
     if len(args) > 1 {
         io.print("ago: error: too many arguments")
         print_usage()
         sys.exit(1)
+    }
+    let dur = ago_parse_duration(args[0])
+    if dur.ok {
+        io.print(ago_format_duration(dur.value))
+        sys.exit(0)
     }
     let res = ago_parse_timestamp(args[0])
     if res.ok == false {

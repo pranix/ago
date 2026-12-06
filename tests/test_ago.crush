@@ -1,4 +1,4 @@
-import ago { ago_relative, ago_parse_timestamp }
+import ago { ago_relative, ago_parse_timestamp, ago_parse_duration, ago_format_duration, ago_older_than }
 import crush_test { suite_new, suite_test, suite_covers, suite_run, assert_eq, assert_true }
 
 // now is fixed at 1700000000 (2023-11-14T22:13:20Z) for every case.
@@ -14,6 +14,9 @@ fn main() {
     let s = suite_new("ago.crush", "tests/test_ago.crush")
     suite_covers(s, "ago_relative")
     suite_covers(s, "ago_parse_timestamp")
+    suite_covers(s, "ago_parse_duration")
+    suite_covers(s, "ago_format_duration")
+    suite_covers(s, "ago_older_than")
 
     suite_test(s, "relative: just now", || {
         assert_eq(rel(0), "just now", "same second")
@@ -125,6 +128,75 @@ fn main() {
         assert_true(ago_parse_timestamp("2023-02-29T00:00:00Z").ok == false, "Feb 29 in a non-leap year rejected")
         assert_true(ago_parse_timestamp("2026-12-05T25:00:00Z").ok == false, "hour 25 rejected")
         assert_true(ago_parse_timestamp("2026-12-05T18:00:00").ok == false, "missing zone rejected")
+    })
+
+    suite_test(s, "parse: kaal accepts lowercase t/z, fractions floor", || {
+        let a = ago_parse_timestamp("2026-12-05t18:00:00z")
+        assert_true(a.ok, "lowercase t/z ok (RFC 3339 permits them; v1 rejected them)")
+        assert_eq(a.value, 1796493600, "lowercase t/z value")
+        let b = ago_parse_timestamp("1969-12-31T23:59:59.500Z")
+        assert_true(b.ok, "negative fraction ok")
+        assert_eq(b.value, -1, "negative fraction floors to -1, not 0")
+        let c = ago_parse_timestamp("2026-12-05T18:00:00.999Z")
+        assert_true(c.ok, "positive fraction ok")
+        assert_eq(c.value, 1796493600, "positive fraction truncates")
+    })
+
+    suite_test(s, "duration: parse", || {
+        let a = ago_parse_duration("90m")
+        assert_true(a.ok, "90m ok")
+        assert_eq(a.value, 5400, "90m value")
+        let b = ago_parse_duration("1h30m")
+        assert_true(b.ok, "1h30m ok")
+        assert_eq(b.value, 5400, "1h30m value")
+        let c = ago_parse_duration("3661s")
+        assert_true(c.ok, "3661s ok")
+        assert_eq(c.value, 3661, "3661s value")
+        let d = ago_parse_duration("2d")
+        assert_true(d.ok, "2d ok")
+        assert_eq(d.value, 172800, "2d value")
+        let e = ago_parse_duration("1d2h3m4s")
+        assert_true(e.ok, "1d2h3m4s ok")
+        assert_eq(e.value, 93784, "1d2h3m4s value")
+        let f = ago_parse_duration("0s")
+        assert_true(f.ok, "0s ok")
+        assert_eq(f.value, 0, "0s value")
+        let g = ago_parse_duration("60s")
+        assert_true(g.ok, "60s ok")
+        assert_eq(g.value, 60, "60s value")
+        let h = ago_parse_duration("1m")
+        assert_true(h.ok, "1m ok")
+        assert_eq(h.value, 60, "1m value")
+    })
+
+    suite_test(s, "duration: invalid input is an error", || {
+        assert_true(ago_parse_duration("").ok == false, "empty is not a duration")
+        assert_true(ago_parse_duration("90").ok == false, "bare number is an epoch, not a duration")
+        assert_true(ago_parse_duration("1x").ok == false, "unknown unit rejected")
+        assert_true(ago_parse_duration("m").ok == false, "unit with no digits rejected")
+        assert_true(ago_parse_duration("1h30").ok == false, "trailing digits without a unit rejected")
+        assert_true(ago_parse_duration("h30m").ok == false, "leading unit rejected")
+        assert_true(ago_parse_duration("1.5h").ok == false, "decimal rejected")
+        assert_true(ago_parse_duration("-90m").ok == false, "negative duration rejected")
+    })
+
+    suite_test(s, "duration: format normalized", || {
+        assert_eq(ago_format_duration(0), "0s", "zero")
+        assert_eq(ago_format_duration(59), "59s", "59s")
+        assert_eq(ago_format_duration(60), "1m", "60s is 1m")
+        assert_eq(ago_format_duration(5400), "1h30m", "5400s is 1h30m")
+        assert_eq(ago_format_duration(3661), "1h1m1s", "3661s is 1h1m1s")
+        assert_eq(ago_format_duration(86400), "1d", "86400s is 1d")
+        assert_eq(ago_format_duration(90061), "1d1h1m1s", "90061s is 1d1h1m1s")
+        assert_eq(ago_format_duration(2592000), "30d", "30d stays days, no months")
+        assert_eq(ago_format_duration(31536000), "365d", "365d stays days, no years")
+    })
+
+    suite_test(s, "since: older-than predicate", || {
+        assert_true(ago_older_than(1700000000, 1700000001), "older is true")
+        assert_true(ago_older_than(1700000000, 1700000000) == false, "equal is not older")
+        assert_true(ago_older_than(1700000001, 1700000000) == false, "newer is false")
+        assert_true(ago_older_than(-1, 0), "pre-epoch older than epoch")
     })
 
     suite_run(s, "ago", "")
